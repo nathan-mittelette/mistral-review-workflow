@@ -5,6 +5,10 @@ from pydantic import BaseModel, ConfigDict, Field
 ReviewMode = Literal["general", "security"]
 ReviewPriority = Literal["P0", "P1", "P2", "P3"]
 ReviewSeverity = Literal["critical", "high", "medium", "low"]
+ReviewReasoningEffort = Literal[
+    "none", "minimal", "low", "medium", "high", "xhigh", "max"
+]
+ReviewStatus = Literal["starting", "running", "completed", "failed"]
 
 
 class ReviewModel(BaseModel):
@@ -17,7 +21,8 @@ class ReviewConfig(ReviewModel):
     allowed_repositories: str = ""
     allowed_trigger_authors: str = ""
     trigger_keyword: str = "@mistral-review"
-    mistral_model: str = Field(default="mistral-large-latest", min_length=1, max_length=200)
+    mistral_model: str = Field(default="mistral-5-flash", min_length=1, max_length=200)
+    mistral_reasoning_effort: ReviewReasoningEffort = "max"
     review_mode: ReviewMode = "general"
     post_inline_comments: bool = True
     post_summary: bool = True
@@ -43,11 +48,24 @@ class ReviewTarget(ReviewModel):
     mode: ReviewMode
     trigger_author: str = Field(default="", max_length=200)
     trigger_comment: str = Field(default="", max_length=20_000)
+    trigger_comment_id: int | None = Field(default=None, gt=0)
 
 
 class ReviewPlan(ReviewModel):
     target: ReviewTarget
     config: ReviewConfig
+
+
+class ReviewStatusState(ReviewModel):
+    head_sha: str = Field(default="", pattern=r"^[0-9a-fA-F]{0,64}$")
+    status_comment_id: int | None = Field(default=None, gt=0)
+
+
+class ReviewStatusInput(ReviewModel):
+    plan: ReviewPlan
+    status: ReviewStatus
+    state: ReviewStatusState | None = None
+    error: str = Field(default="", max_length=500)
 
 
 class ReviewDecision(ReviewModel):

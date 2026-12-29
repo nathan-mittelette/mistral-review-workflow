@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +25,8 @@ from .models import (
     ReviewContext,
     ReviewDecision,
     ReviewPlan,
+    ReviewStatusInput,
+    ReviewStatusState,
 )
 from .review import (
     finding_location_error,
@@ -32,7 +34,9 @@ from .review import (
     parse_new_line_ranges,
     render_finding,
     render_prompt,
+    render_status_comment,
     render_summary,
+    status_marker,
     summary_marker,
     validate_analysis,
 )
@@ -59,6 +63,7 @@ def _config_from_env(env: Any) -> ReviewConfig:
             allowed_trigger_authors=env.allowed_trigger_authors,
             trigger_keyword=env.trigger_keyword,
             mistral_model=env.mistral_model,
+            mistral_reasoning_effort=env.mistral_reasoning_effort,
             review_mode=env.review_mode,
             post_inline_comments=env.post_inline_comments,
             post_summary=env.post_summary,
@@ -131,6 +136,16 @@ def _dict_response(payload: Any) -> dict[str, Any]:
 def _string(payload: dict[str, Any], key: str) -> str:
     value = payload.get(key)
     return value if isinstance(value, str) else ""
+
+
+def _head_sha(head: dict[str, Any]) -> str:
+    value = _string(head, "sha")
+    if not value or re.fullmatch(r"[0-9a-fA-F]{1,64}", value) is None:
+        raise workflows.WorkflowError(
+            "github_pr_head_sha_invalid",
+            non_retryable=True,
+        )
+    return value
 
 
 async def _optional_content(
@@ -253,12 +268,7 @@ async def fetch_review_context(plan: ReviewPlan) -> ReviewContext:
         )
         head = _dict_response(pr.get("head"))
         base = _dict_response(pr.get("base"))
-        head_sha = _string(head, "sha")
-        if not head_sha or re.fullmatch(r"[0-9a-fA-F]{1,64}", head_sha) is None:
-            raise workflows.WorkflowError(
-                "github_pr_head_sha_invalid",
-                non_retryable=True,
-            )
+        head_sha = _head_sha(head)
         user_value = pr.get("user")
         user: dict[str, Any] = user_value if isinstance(user_value, dict) else {}
         title = _string(pr, "title")
@@ -427,6 +437,7 @@ async def analyze_review(input: AnalyzeReviewInput) -> ReviewAnalysis:
             UserMessage(content=context.context_text),
         ],
         temperature=0.0,
+        reasoning_effort=plan.config.mistral_reasoning_effort,
     )
     client = get_mistral_client()
     response = await client.chat.parse_async(
@@ -479,6 +490,186 @@ async def _list_comments(session: GitHubSession, path: str) -> list[dict[str, An
                 non_retryable=True,
             )
         page += 1
+
+
+def _log_status_failure(status: str, error: Exception) -> None:
+    import structlog
+
+    structlog.get_logger(__name__).warning(
+        "review status update failed",
+        status=status,
+        error_type=type(error).__name__,
+    )
+
+
+def _required_id(payload: Any, key: str, error: str) -> int:
+    value = payload.get(key) if isinstance(payload, dict) else None
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise workflows.WorkflowError(error, non_retryable=True)
+    return value
+
+
+async def _find_status_comment(
+    session: GitHubSession,
+    plan: ReviewPlan,
+) -> int | None:
+    target = plan.target
+    marker = status_marker(target.delivery_id, target.mode)
+    comments = await _list_comments(
+        session,
+        f"/repos/{repository_path(target.repository)}/issues/{target.pr_number}/comments",
+    )
+    for comment in comments:
+        if not _is_bot_comment(comment, plan.config):
+            continue
+        if marker in _string(comment, "body"):
+            return _required_id(comment, "id", "github_comment_id_missing")
+    return None
+
+
+async def _list_reactions(
+    session: GitHubSession,
+    plan: ReviewPlan,
+    comment_id: int,
+) -> list[dict[str, Any]]:
+    reactions: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        payload = await session.get_reactions(
+            plan.target.repository,
+            comment_id,
+            page=page,
+        )
+        if not isinstance(payload, list):
+            raise workflows.WorkflowError(
+                "invalid_github_reactions_response",
+                non_retryable=True,
+            )
+        reactions.extend(item for item in payload if isinstance(item, dict))
+        if len(payload) < 100:
+            return reactions
+        if page >= 100:
+            raise workflows.WorkflowError(
+                "github_too_many_reactions_for_safe_reconciliation",
+                non_retryable=True,
+            )
+        page += 1
+
+
+async def _reconcile_trigger_reaction(
+    session: GitHubSession,
+    plan: ReviewPlan,
+    content: str,
+) -> None:
+    if content not in {"eyes", "+1", "-1"}:
+        raise ValueError("unsupported trigger reaction")
+    target = plan.target
+    comment_id = target.trigger_comment_id
+    if comment_id is None:
+        return
+    reactions = await _list_reactions(session, plan, comment_id)
+    found = False
+    for reaction in reactions:
+        if not _is_bot_comment(reaction, plan.config):
+            continue
+        current = _string(reaction, "content")
+        if current not in {"eyes", "+1", "-1"}:
+            continue
+        if current == content:
+            found = True
+            continue
+        reaction_id = _required_id(reaction, "id", "github_reaction_id_missing")
+        await session.delete_reaction(
+            target.repository,
+            comment_id,
+            reaction_id,
+        )
+    if not found:
+        await session.add_reaction(target.repository, comment_id, content)
+
+
+async def _update_status_comment(
+    session: GitHubSession,
+    input: ReviewStatusInput,
+    state: ReviewStatusState,
+) -> None:
+    plan = input.plan
+    target = plan.target
+    repo_path = repository_path(target.repository)
+    if not state.head_sha:
+        pr = _dict_response(
+            await session.get_json(
+                f"/repos/{repo_path}/pulls/{target.pr_number}"
+            )
+        )
+        state.head_sha = _head_sha(_dict_response(pr.get("head")))
+    if state.status_comment_id is None:
+        state.status_comment_id = await _find_status_comment(session, plan)
+    body = render_status_comment(
+        plan,
+        input.status,
+        state.head_sha,
+        input.error,
+        now=datetime.now(UTC),
+    )
+    if state.status_comment_id is None:
+        payload = await session.post_json(
+            f"/repos/{repo_path}/issues/{target.pr_number}/comments",
+            {"body": body},
+        )
+        state.status_comment_id = _required_id(
+            payload,
+            "id",
+            "github_comment_id_missing",
+        )
+    else:
+        await session.patch_json(
+            f"/repos/{repo_path}/issues/comments/{state.status_comment_id}",
+            {"body": body},
+        )
+
+
+@workflows.activity(
+    name="mistral_review-status",
+    start_to_close_timeout=timedelta(minutes=2),
+    retry_policy_max_attempts=1,
+    rate_limit=GITHUB_RATE_LIMIT,
+)
+async def review_status(input: ReviewStatusInput) -> ReviewStatusState:
+    if input.status != "starting" and input.state is None:
+        raise ValueError("review status state is required after starting")
+    state = input.state or ReviewStatusState()
+    plan = input.plan
+    try:
+        session = await GitHubSession.connect(
+            plan.config,
+            _private_key(_load_env()),
+            plan.target.installation_id,
+        )
+    except Exception as error:
+        _log_status_failure(input.status, error)
+        return state
+    try:
+        try:
+            await _update_status_comment(session, input, state)
+        except Exception as error:
+            _log_status_failure(input.status, error)
+        reaction = {
+            "starting": "eyes",
+            "completed": "+1",
+            "failed": "-1",
+        }.get(input.status)
+        if reaction is not None:
+            try:
+                await _reconcile_trigger_reaction(session, plan, reaction)
+            except Exception as error:
+                _log_status_failure(input.status, error)
+        return state
+    finally:
+        try:
+            await session.close()
+        except Exception as error:
+            _log_status_failure(input.status, error)
 
 
 @workflows.activity(

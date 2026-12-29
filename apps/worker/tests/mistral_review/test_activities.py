@@ -7,6 +7,7 @@ from mistralai.client.models import (
     ChatCompletionChoice,
     ChatCompletionResponse,
     TextChunk,
+    ThinkChunk,
     UsageInfo,
 )
 import mistralai.workflows as workflows
@@ -18,6 +19,7 @@ from worker.workflows.mistral_review.github import GitHubSession
 
 fetch_context_logic = activities.fetch_review_context.__original_func__
 analyze_logic = activities.analyze_review.__original_func__
+review_status_logic = activities.review_status.__original_func__
 publish_logic = activities.publish_review.__original_func__
 from worker.workflows.mistral_review.models import (
     AnalyzeReviewInput,
@@ -29,6 +31,8 @@ from worker.workflows.mistral_review.models import (
     ReviewContext,
     ReviewFinding,
     ReviewPlan,
+    ReviewStatusInput,
+    ReviewStatusState,
     ReviewTarget,
 )
 
@@ -49,6 +53,17 @@ def make_plan(**overrides):
         ),
         config=ReviewConfig(**values),
     )
+
+
+def status_plan(event_name="issue_comment"):
+    plan = make_plan()
+    target = plan.target.model_copy(
+        update={
+            "event_name": event_name,
+            "trigger_comment_id": 789 if event_name == "issue_comment" else None,
+        }
+    )
+    return plan.model_copy(update={"target": target})
 
 
 def changed_file():
@@ -136,6 +151,10 @@ class FakeSession:
         self.patches = []
         self.content_refs = {}
         self.fail_inline_paths = set()
+        self.reactions = {}
+        self.added_reactions = []
+        self.deleted_reactions = []
+        self.next_reaction_id = 1
         self.closed = False
 
     async def get_json(self, path, *, expected=(200,), params=None):
@@ -186,6 +205,31 @@ class FakeSession:
                 return comment
         raise AssertionError(f"unexpected PATCH {path}")
 
+    async def get_reactions(self, repository, comment_id, *, page):
+        if page != 1:
+            return []
+        return self.reactions.get(comment_id, [])
+
+    async def add_reaction(self, repository, comment_id, content):
+        reaction = {
+            "id": self.next_reaction_id,
+            "content": content,
+            "user": {"login": "mistral-review[bot]"},
+            "performed_via_github_app": {"id": 123},
+        }
+        self.next_reaction_id += 1
+        self.reactions.setdefault(comment_id, []).append(reaction)
+        self.added_reactions.append((comment_id, content))
+        return reaction
+
+    async def delete_reaction(self, repository, comment_id, reaction_id):
+        self.deleted_reactions.append((comment_id, reaction_id))
+        self.reactions[comment_id] = [
+            reaction
+            for reaction in self.reactions.get(comment_id, [])
+            if reaction["id"] != reaction_id
+        ]
+
     async def close(self):
         self.closed = True
 
@@ -233,7 +277,7 @@ async def test_fetch_context_marks_files_outside_budget_as_not_included(fake_ses
     assert any("Total context budget" in item for item in context.coverage_limits)
 
 
-@pytest.mark.parametrize("chunked", [False, True], ids=["text", "text-chunks"])
+@pytest.mark.parametrize("chunked", [False, True], ids=["text", "thinking-chunks"])
 async def test_analyze_uses_structured_output_and_validates_locations(
     monkeypatch, chunked
 ):
@@ -247,6 +291,7 @@ async def test_analyze_uses_structured_output_and_validates_locations(
     if chunked:
         midpoint = len(payload) // 2
         content = [
+            ThinkChunk(thinking=[TextChunk(text="Internal reasoning")]),
             TextChunk(text=payload[:midpoint]),
             TextChunk(text=payload[midpoint:]),
         ]
@@ -275,11 +320,151 @@ async def test_analyze_uses_structured_output_and_validates_locations(
     request = fake_chat.requests[0]
     assert request["model"] == "test-model"
     assert request["temperature"] == 0.0
+    assert request["reasoning_effort"] == "max"
     assert request["response_format"]["type"] == "json_schema"
     assert request["response_format"]["json_schema"]["name"] == "ReviewAnalysis"
+    assert request["response_format"]["json_schema"]["strict"] is True
     assert "Test PR" not in request["messages"][0]["content"]
     assert "diff context" not in request["messages"][0]["content"]
     assert request["messages"][1]["content"] == "diff context"
+
+
+async def test_status_activity_reconciles_comment_and_reactions(fake_session):
+    plan = status_plan()
+    starting = await review_status_logic(
+        ReviewStatusInput(plan=plan, status="starting")
+    )
+    comment_id = starting.status_comment_id
+
+    assert starting.head_sha == "abc123"
+    assert comment_id is not None
+    assert fake_session.added_reactions == [(789, "eyes")]
+    assert "🚀 **Starting**" in fake_session.issue_comments[0]["body"]
+
+    running = await review_status_logic(
+        ReviewStatusInput(plan=plan, status="running", state=starting)
+    )
+
+    assert running.status_comment_id == comment_id
+    assert "⚙️ **Running**" in fake_session.issue_comments[0]["body"]
+
+    completed = await review_status_logic(
+        ReviewStatusInput(plan=plan, status="completed", state=running)
+    )
+
+    assert completed.status_comment_id == comment_id
+    assert "✅ **Completed**" in fake_session.issue_comments[0]["body"]
+    assert fake_session.added_reactions == [(789, "eyes"), (789, "+1")]
+    assert [
+        reaction["content"] for reaction in fake_session.reactions[789]
+    ] == ["+1"]
+
+    await review_status_logic(
+        ReviewStatusInput(plan=plan, status="completed", state=completed)
+    )
+
+    assert len(fake_session.issue_comments) == 1
+    assert fake_session.added_reactions == [(789, "eyes"), (789, "+1")]
+
+
+async def test_status_activity_failure_recovers_comment_and_uses_minus_one(
+    fake_session
+):
+    plan = status_plan()
+    starting = await review_status_logic(
+        ReviewStatusInput(plan=plan, status="starting")
+    )
+
+    failed = await review_status_logic(
+        ReviewStatusInput(
+            plan=plan,
+            status="failed",
+            state=ReviewStatusState(),
+            error="Review step failed: analyzing review",
+        )
+    )
+
+    assert failed.head_sha == "abc123"
+    assert failed.status_comment_id == starting.status_comment_id
+    assert len(fake_session.issue_comments) == 1
+    body = fake_session.issue_comments[0]["body"]
+    assert "❌ **Failed**" in body
+    assert "**Error**: Review step failed: analyzing review" in body
+    assert fake_session.added_reactions == [(789, "eyes"), (789, "-1")]
+    assert [
+        reaction["content"] for reaction in fake_session.reactions[789]
+    ] == ["-1"]
+
+
+async def test_status_activity_does_not_reuse_foreign_marker(fake_session):
+    plan = status_plan()
+    await review_status_logic(ReviewStatusInput(plan=plan, status="starting"))
+    foreign_body = fake_session.issue_comments[0]["body"]
+    fake_session.issue_comments[:] = [
+        {
+            "id": 999,
+            "body": foreign_body,
+            "user": {"login": "attacker"},
+        }
+    ]
+
+    recovered = await review_status_logic(
+        ReviewStatusInput(
+            plan=plan,
+            status="running",
+            state=ReviewStatusState(),
+        )
+    )
+
+    assert recovered.status_comment_id != 999
+    assert len(fake_session.issue_comments) == 2
+    assert fake_session.issue_comments[0]["body"] == foreign_body
+    assert "⚙️ **Running**" in fake_session.issue_comments[1]["body"]
+
+
+async def test_status_activity_skips_reactions_without_trigger_comment(fake_session):
+    plan = status_plan(event_name="pull_request")
+    starting = await review_status_logic(
+        ReviewStatusInput(plan=plan, status="starting")
+    )
+
+    await review_status_logic(
+        ReviewStatusInput(plan=plan, status="completed", state=starting)
+    )
+
+    assert fake_session.added_reactions == []
+    assert "Pull request by @alice" in fake_session.issue_comments[0]["body"]
+
+
+async def test_status_reaction_survives_comment_failure(fake_session, monkeypatch):
+    async def fail_post(path, payload):
+        raise RuntimeError("comment unavailable")
+
+    monkeypatch.setattr(fake_session, "post_json", fail_post)
+
+    result = await review_status_logic(
+        ReviewStatusInput(plan=status_plan(), status="starting")
+    )
+
+    assert result.head_sha == "abc123"
+    assert result.status_comment_id is None
+    assert fake_session.added_reactions == [(789, "eyes")]
+
+
+async def test_status_activity_does_not_block_review_on_github_failure(
+    fake_session,
+    monkeypatch,
+):
+    async def fail_connect(config, private_key, installation_id):
+        raise RuntimeError("sensitive connection detail")
+
+    monkeypatch.setattr(GitHubSession, "connect", fail_connect)
+
+    result = await review_status_logic(
+        ReviewStatusInput(plan=status_plan(), status="starting")
+    )
+
+    assert result == ReviewStatusState()
 
 
 async def test_publish_is_idempotent_and_rejects_invalid_locations(fake_session):

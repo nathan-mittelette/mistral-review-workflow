@@ -1,10 +1,16 @@
+import json
+from datetime import UTC, datetime
+
 import pytest
 
 from worker.workflows.mistral_review.models import (
     ChangedFile,
     LineRange,
     ReviewAnalysis,
+    ReviewConfig,
     ReviewFinding,
+    ReviewPlan,
+    ReviewTarget,
 )
 from worker.workflows.mistral_review.review import (
     finding_location_error,
@@ -12,7 +18,9 @@ from worker.workflows.mistral_review.review import (
     parse_new_line_ranges,
     render_finding,
     render_prompt,
+    render_status_comment,
     sanitize_text,
+    status_marker,
     summary_marker,
     validate_analysis,
 )
@@ -47,6 +55,27 @@ def analysis(findings):
         verdict="patch_incorrect",
         summary="The patch needs changes.",
         findings=findings,
+    )
+
+
+STATUS_TIME = datetime(2026, 12, 26, 21, 30, 56, tzinfo=UTC)
+STATUS_SHA = "a36b3f6c1354641d9d54a5a534dfa19125dbd2a2"
+
+
+def status_plan(mode="general", event_name="issue_comment"):
+    return ReviewPlan(
+        target=ReviewTarget(
+            delivery_id="delivery-1",
+            event_name=event_name,
+            action="created",
+            installation_id=456,
+            repository="acme/widgets",
+            pr_number=42,
+            mode=mode,
+            trigger_author="alice",
+            trigger_comment_id=789 if event_name == "issue_comment" else None,
+        ),
+        config=ReviewConfig(github_app_id=123),
     )
 
 
@@ -139,6 +168,8 @@ def test_markers_are_stable_for_retry_reconciliation():
     assert finding_marker("delivery-1", item) == finding_marker("delivery-1", item)
     assert summary_marker("general") == summary_marker("general")
     assert summary_marker("general") != summary_marker("security")
+    assert status_marker("delivery-1", "general") == status_marker("delivery-1", "general")
+    assert status_marker("delivery-1", "general") != status_marker("delivery-2", "general")
 
 
 def test_summary_marker_rejects_invalid_mode():
@@ -157,3 +188,93 @@ def test_hunk_ranges_are_capped():
     patch = "".join(f"@@ -{index} +{index} @@\n" for index in range(1, 1_002))
 
     assert len(parse_new_line_ranges(patch)) == 1_000
+
+
+def status_state(body):
+    prefix = "<!-- mistral-review-state:v1 "
+    return json.loads(body.split(prefix, 1)[1].split(" -->", 1)[0])
+
+
+def test_status_comment_general_completed():
+    body = render_status_comment(
+        status_plan(),
+        "completed",
+        STATUS_SHA,
+        now=STATUS_TIME,
+    )
+
+    assert "<!-- mistral-review-pull-request-review-summary -->" in body
+    assert status_marker("delivery-1", "general") in body
+    assert status_state(body) == {
+        "code_review": {
+            "commit_sha": STATUS_SHA,
+            "has_any_findings": None,
+            "has_unresolved_findings": None,
+            "status": "completed",
+        },
+        "security_review": {
+            "commit_sha": None,
+            "has_any_findings": None,
+            "has_unresolved_findings": None,
+            "status": None,
+        },
+    }
+    assert "<summary><strong>Mistral Review Summary</strong>: ✅ Completed</summary>" in body
+    assert "| Review | Status | Commit | Review trigger |" in body
+    assert '<relative-time datetime="2026-12-26T21:30:56Z">2026-12-26T21:30:56Z</relative-time>' in body
+    assert "`a36b3f6`" in body
+    assert "Comment by @alice" in body
+    assert "📝 **Code Review**" in body
+    assert "**Security Review**" not in body
+    assert 'Comment "@mistral-review" on a pull request (code review)' in body
+    assert 'Comment "@mistral-review security" on a pull request (security review).' in body
+
+
+def test_status_comment_security_running():
+    body = render_status_comment(
+        status_plan(mode="security"),
+        "running",
+        STATUS_SHA,
+        now=STATUS_TIME,
+    )
+
+    assert "🛡️ **Security Review**" in body
+    assert "**Code Review**" not in body
+    assert "⚙️ **Running**" in body
+    state = status_state(body)
+    assert state["security_review"]["commit_sha"] == STATUS_SHA
+    assert state["security_review"]["status"] == "running"
+    assert state["code_review"] == {
+        "commit_sha": None,
+        "has_any_findings": None,
+        "has_unresolved_findings": None,
+        "status": None,
+    }
+
+
+def test_status_comment_starting_keeps_short_sha():
+    body = render_status_comment(
+        status_plan(),
+        "starting",
+        "abc123",
+        now=STATUS_TIME,
+    )
+
+    assert "🚀 **Starting**" in body
+    assert "`abc123`" in body
+    assert status_state(body)["code_review"]["status"] == "starting"
+
+
+def test_status_comment_failed_sanitizes_error_and_marks_pull_request():
+    body = render_status_comment(
+        status_plan(event_name="pull_request"),
+        "failed",
+        STATUS_SHA,
+        "bad <value> @alice",
+        now=STATUS_TIME,
+    )
+
+    assert "❌ **Failed**" in body
+    assert "**Error**: bad &lt;value&gt; @\u200balice" in body
+    assert "Pull request by @alice" in body
+    assert status_state(body)["code_review"]["status"] == "failed"

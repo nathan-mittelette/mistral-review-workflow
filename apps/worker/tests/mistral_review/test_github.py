@@ -102,3 +102,42 @@ async def test_connect_uses_string_app_id_and_exchanges_installation_token(monke
     assert captured["headers"]["Authorization"] == "Bearer app-jwt"
     await session.close()
     assert captured["closed"] is True
+
+
+async def test_reaction_endpoints_accept_idempotent_statuses():
+    calls = []
+
+    class FakeResponse:
+        def __init__(self, status, payload=None):
+            self.status_code = status
+            self.headers = {}
+            self.payload = payload
+
+        def json(self):
+            return self.payload
+
+    class FakeHTTP:
+        async def request(self, method, path, **kwargs):
+            calls.append((method, path, kwargs))
+            if method == "POST":
+                return FakeResponse(200, {"id": 77, "content": "eyes"})
+            if method == "GET":
+                return FakeResponse(200, [])
+            return FakeResponse(404)
+
+        async def aclose(self):
+            return None
+
+    session = GitHubSession(FakeHTTP(), "installation-token")
+
+    reaction = await session.add_reaction("acme/widgets", 789, "eyes")
+    await session.delete_reaction("acme/widgets", 789, 77)
+    await session.get_reactions("acme/widgets", 789, page=2)
+    await session.close()
+
+    assert reaction["id"] == 77
+    assert [call[0] for call in calls] == ["POST", "DELETE", "GET"]
+    assert calls[0][1] == "/repos/acme/widgets/issues/comments/789/reactions"
+    assert calls[0][2]["json"] == {"content": "eyes"}
+    assert calls[1][1].endswith("/reactions/77")
+    assert calls[2][2]["params"] == {"per_page": 100, "page": 2}

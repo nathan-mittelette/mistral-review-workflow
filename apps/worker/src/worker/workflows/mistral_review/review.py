@@ -1,13 +1,16 @@
 import hashlib
 import json
 import re
+from datetime import UTC, datetime
 
+from .filters import bot_name
 from .models import (
     ChangedFile,
+    LineRange,
     ReviewAnalysis,
     ReviewFinding,
     ReviewPlan,
-    LineRange,
+    ReviewStatus,
 )
 
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
@@ -136,6 +139,117 @@ def summary_marker(mode: str) -> str:
         raise ValueError("invalid mode for summary marker")
     marker = {"mode": mode}
     return f"<!-- mistral-review-summary:v1 {json.dumps(marker, separators=(',', ':'))} -->"
+
+
+_STATUS_META: dict[ReviewStatus, tuple[str, str]] = {
+    "starting": ("🚀", "Starting"),
+    "running": ("⚙️", "Running"),
+    "completed": ("✅", "Completed"),
+    "failed": ("❌", "Failed"),
+}
+
+
+def status_marker(delivery_id: str, mode: str) -> str:
+    if not _DELIVERY_ID.fullmatch(delivery_id):
+        raise ValueError("invalid delivery id for status marker")
+    if mode not in {"general", "security"}:
+        raise ValueError("invalid mode for status marker")
+    marker = {"delivery": delivery_id, "mode": mode}
+    return f"<!-- mistral-review-status:v1 {json.dumps(marker, separators=(',', ':'))} -->"
+
+
+def _review_state_marker(
+    plan: ReviewPlan,
+    head_sha: str,
+    status: ReviewStatus,
+) -> str:
+    entry = {
+        "commit_sha": head_sha or None,
+        "has_any_findings": None,
+        "has_unresolved_findings": None,
+        "status": status,
+    }
+    empty = {
+        "commit_sha": None,
+        "has_any_findings": None,
+        "has_unresolved_findings": None,
+        "status": None,
+    }
+    state = {
+        "code_review": entry if plan.target.mode == "general" else empty,
+        "security_review": entry if plan.target.mode == "security" else empty,
+    }
+    return json.dumps(state, separators=(",", ":"))
+
+
+def render_status_comment(
+    plan: ReviewPlan,
+    status: ReviewStatus,
+    head_sha: str,
+    error: str = "",
+    *,
+    now: datetime,
+) -> str:
+    target = plan.target
+    emoji, label = _STATUS_META[status]
+    if target.mode == "security":
+        kind_emoji, kind_label = "🛡️", "Security Review"
+    else:
+        kind_emoji, kind_label = "📝", "Code Review"
+    short_sha = _inline_code(head_sha[:7], 7) or "pending"
+    timestamp = (
+        now.astimezone(UTC)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+    author = " ".join(sanitize_text(target.trigger_author, 200).split())
+    trigger = (
+        f"Comment by @{author}"
+        if target.event_name == "issue_comment"
+        else f"Pull request by @{author}"
+    )
+    bot = " ".join(
+        sanitize_text(bot_name(plan.config.github_app_bot_login), 200).split()
+    )
+    error_text = " ".join(sanitize_text(error, 500).split())
+    lines = [
+        "<!-- mistral-review-pull-request-review-summary -->",
+        status_marker(target.delivery_id, target.mode),
+        f"<!-- mistral-review-state:v1 {_review_state_marker(plan, head_sha, status)} -->",
+        "",
+        "<details>",
+        f"<summary><strong>Mistral Review Summary</strong>: {emoji} {label}</summary>",
+        "",
+        "This comment shows the latest Mistral Review activity on this pull request.",
+        "",
+        "| Review | Status | Commit | Review trigger |",
+        "| --- | --- | --- | --- |",
+        f"| {kind_emoji} **{kind_label}** | {emoji} **{label}** "
+        f"<relative-time datetime=\"{timestamp}\">{timestamp}</relative-time> "
+        f"| `{short_sha}` | {trigger} |",
+    ]
+    if error_text:
+        lines.extend(["", f"**Error**: {error_text}"])
+    lines.extend(
+        [
+            "",
+            "<details> <summary>ℹ️ About Mistral Review in GitHub</summary>",
+            "<br/>",
+            "",
+            "Mistral Review reviews pull requests in this repo. Reviews are triggered when you",
+            f'- Comment "@{bot}" on a pull request (code review)',
+            f'- Comment "@{bot} security" on a pull request (security review).',
+            "",
+            "Mistral Review updates this comment while a review is running, posts inline",
+            "comments if it has suggestions, and posts a summary when the review finishes.",
+            "",
+            "</details>",
+            "",
+            "</details>",
+        ]
+    )
+    return "\n".join(lines) + "\n"
 
 
 def render_finding(finding: ReviewFinding, marker: str) -> str:

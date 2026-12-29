@@ -19,5 +19,6 @@ def test_mistral_review_activities_are_registered():
         "mistral_review-filter_event",
         "mistral_review-fetch_context",
         "mistral_review-analyze",
+        "mistral_review-status",
         "mistral_review-publish",
     } <= names

@@ -5,6 +5,7 @@ import mistralai.workflows as workflows
 from mistralai.workflows.plugins.triggers import github
 from mistralai.workflows.testing import create_test_worker
 from mistralai.workflows.core.rate_limiting.rate_limit import get_rate_limit
+import pytest
 from temporalio.worker import Worker
 
 from worker.workflows.mistral_review import activities as real_activities
@@ -20,6 +21,8 @@ from worker.workflows.mistral_review.models import (
     ReviewDecision,
     ReviewFinding,
     ReviewPlan,
+    ReviewStatusInput,
+    ReviewStatusState,
     ReviewTarget,
 )
 from worker.workflows.mistral_review.workflow import MistralReviewWorkflow
@@ -68,6 +71,10 @@ ANALYSIS = ReviewAnalysis(
 )
 
 
+STATUS_CALLS: list[ReviewStatusInput] = []
+FETCH_ERROR: Exception | None = None
+
+
 @workflows.activity(name="mistral_review-filter_event")
 async def fake_filter(event: github.Event) -> ReviewDecision:
     return ReviewDecision(status="ready", plan=PLAN)
@@ -75,7 +82,21 @@ async def fake_filter(event: github.Event) -> ReviewDecision:
 
 @workflows.activity(name="mistral_review-fetch_context")
 async def fake_fetch(plan: ReviewPlan) -> ReviewContext:
+    if FETCH_ERROR is not None:
+        raise FETCH_ERROR
     return CONTEXT
+
+
+@workflows.activity(name="mistral_review-status")
+async def fake_status(input: ReviewStatusInput) -> ReviewStatusState:
+    STATUS_CALLS.append(input)
+    if input.status == "starting":
+        return ReviewStatusState(
+            head_sha=CONTEXT.head_sha,
+            status_comment_id=999,
+        )
+    assert input.state is not None
+    return input.state
 
 
 @workflows.activity(name="mistral_review-analyze")
@@ -89,10 +110,13 @@ async def fake_publish(input: PublishReviewInput) -> PublicationResult:
 
 
 async def test_workflow_orchestrates_review_and_publication(temporal_env):
+    global FETCH_ERROR
+    STATUS_CALLS.clear()
+    FETCH_ERROR = None
     rate_limit = get_rate_limit(real_activities.fetch_review_context)
     assert rate_limit is not None
     rate_queue = f"test-task-queue-{rate_limit.task_queue_suffix}"
-    fakes = [fake_filter, fake_fetch, fake_analyze, fake_publish]
+    fakes = [fake_filter, fake_fetch, fake_status, fake_analyze, fake_publish]
 
     async with create_test_worker(
         temporal_env,
@@ -103,7 +127,7 @@ async def test_workflow_orchestrates_review_and_publication(temporal_env):
             temporal_env.client,
             task_queue=rate_queue,
             workflows=[],
-            activities=[fake_fetch, fake_publish],
+            activities=[fake_fetch, fake_status, fake_publish],
         ):
             handle = await temporal_env.client.start_workflow(
                 "mistral-review",
@@ -126,3 +150,52 @@ async def test_workflow_orchestrates_review_and_publication(temporal_env):
     assert result["findings"] == 1
     assert result["publication"]["inline_created"] == 1
     assert result["publication"]["summary_status"] == "created"
+    assert [call.status for call in STATUS_CALLS] == [
+        "starting",
+        "running",
+        "completed",
+    ]
+
+
+async def test_workflow_marks_failed_status_when_fetch_fails(temporal_env):
+    global FETCH_ERROR
+    STATUS_CALLS.clear()
+    FETCH_ERROR = RuntimeError("fetch failed")
+    rate_limit = get_rate_limit(real_activities.fetch_review_context)
+    assert rate_limit is not None
+    rate_queue = f"test-task-queue-{rate_limit.task_queue_suffix}"
+    fakes = [fake_filter, fake_fetch, fake_status, fake_analyze, fake_publish]
+
+    try:
+        async with create_test_worker(
+            temporal_env,
+            workflows=[MistralReviewWorkflow],
+            activities=fakes,
+        ):
+            async with Worker(
+                temporal_env.client,
+                task_queue=rate_queue,
+                workflows=[],
+                activities=[fake_fetch, fake_status, fake_publish],
+            ):
+                handle = await temporal_env.client.start_workflow(
+                    "mistral-review",
+                    {
+                        "method": "POST",
+                        "headers": {
+                            "x-github-event": "custom",
+                            "x-github-delivery": "delivery-1",
+                        },
+                        "body": {"action": "created"},
+                    },
+                    id="test-mistral-review-failure",
+                    task_queue="test-task-queue",
+                    execution_timeout=timedelta(seconds=10),
+                )
+                with pytest.raises(Exception):
+                    await asyncio.wait_for(handle.result(), timeout=15)
+    finally:
+        FETCH_ERROR = None
+
+    assert [call.status for call in STATUS_CALLS] == ["starting", "failed"]
+    assert STATUS_CALLS[-1].error == "Review step failed: fetching context"

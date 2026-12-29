@@ -28,7 +28,11 @@ def comment_payload(comment="@mistral-review", comment_login="alice"):
         "repository": {"full_name": "acme/widgets"},
         "sender": {"login": "alice", "type": "User"},
         "issue": {"number": 42, "pull_request": {"url": "https://example.test/pr/42"}},
-        "comment": {"body": comment, "user": {"login": comment_login, "type": "User"}},
+        "comment": {
+            "id": 789,
+            "body": comment,
+            "user": {"login": comment_login, "type": "User"},
+        },
     }
 
 
@@ -51,6 +55,7 @@ def test_issue_comment_is_ready():
     assert decision.plan.target.repository == "acme/widgets"
     assert decision.plan.target.pr_number == 42
     assert decision.plan.target.installation_id == 456
+    assert decision.plan.target.trigger_comment_id == 789
     assert decision.plan.target.mode == "general"
 
 

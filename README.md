@@ -26,6 +26,7 @@ The default comment invocation is `@mistral-review`. Use `@mistral-review securi
 - Security reviews require source-to-sink or risky-configuration evidence, a missing control, an impact, and the smallest defensive fix. They include severity and CWE when applicable.
 - Inline findings are attached to a RIGHT-side diff line that was actually supplied to the model. Invalid paths, lines, duplicate findings, and findings beyond the configured limit are rejected.
 - The summary is created or updated once per pull request and review mode. Inline markers are specific to the GitHub delivery, so redelivering the same delivery does not duplicate them.
+- A status comment specific to each delivery moves through Starting, Running, Completed, or Failed. Issue-comment triggers receive an `eyes` reaction while work is in progress, replaced by `+1` after technical completion or `-1` after failure. This reaction describes workflow execution, not the review verdict. Status updates are best-effort and logged without blocking the review.
 - Only comments authored by the configured GitHub App are reused. Markers placed by other users are ignored.
 - Large, binary, unreadable, or omitted content is reported in the review coverage notes instead of being silently treated as reviewed.
 
@@ -46,7 +47,7 @@ Create or reuse a GitHub App and install it on the repositories to review. Grant
 | Permission | Access | Purpose |
 | --- | --- | --- |
 | Contents | Read | Read changed file excerpts and the base revision's `AGENTS.md`. |
-| Issues | Read and write | Read, create, and update pull request summary comments. |
+| Issues | Read and write | Read, create, and update status and summary comments, and manage trigger-comment reactions. |
 | Pull requests | Read and write | Read pull request data and publish inline review comments. |
 | Metadata | Read | Read repository and installation metadata. Required automatically by GitHub. |
 
@@ -84,7 +85,8 @@ Exactly one of `GITHUB_APP_PRIVATE_KEY` and `GITHUB_APP_PRIVATE_KEY_PATH` must p
 | `ALLOWED_REPOSITORIES` | empty | Allowlist of `owner/repository` full names, or `*`. |
 | `ALLOWED_TRIGGER_AUTHORS` | empty | Allowlist of comment authors or event senders, or `*`. |
 | `TRIGGER_KEYWORD` | `@mistral-review` | Required case-insensitive text in issue comments. Empty or `*` disables this filter. |
-| `MISTRAL_MODEL` | `mistral-large-latest` | Mistral model used for structured analysis. |
+| `MISTRAL_MODEL` | `mistral-5-flash` | Mistral model used for structured analysis. |
+| `MISTRAL_REASONING_EFFORT` | `max` | Reasoning effort sent to the model. The selected model must support it. Mistral 5 Flash supports `low`, `high` and `max`; higher effort increases latency and token usage. |
 | `REVIEW_MODE` | `general` | Default mode: `general` or `security`. |
 | `POST_INLINE_COMMENTS` | `true` | Publish validated inline findings. |
 | `POST_SUMMARY` | `true` | Create or update the pull request summary. |

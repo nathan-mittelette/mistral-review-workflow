@@ -188,6 +188,44 @@ class GitHubSession:
         )
         return _json_response(response)
 
+    async def get_reactions(
+        self,
+        repository: str,
+        comment_id: int,
+        *,
+        page: int,
+    ) -> Any:
+        return await self.get_json(
+            f"/repos/{repository_path(repository)}/issues/comments/{comment_id}/reactions",
+            params={"per_page": 100, "page": page},
+        )
+
+    async def add_reaction(
+        self,
+        repository: str,
+        comment_id: int,
+        content: str,
+    ) -> Any:
+        response = await self.request(
+            "POST",
+            f"/repos/{repository_path(repository)}/issues/comments/{comment_id}/reactions",
+            expected=(200, 201),
+            json_body={"content": content},
+        )
+        return _json_response(response)
+
+    async def delete_reaction(
+        self,
+        repository: str,
+        comment_id: int,
+        reaction_id: int,
+    ) -> None:
+        await self.request(
+            "DELETE",
+            f"/repos/{repository_path(repository)}/issues/comments/{comment_id}/reactions/{reaction_id}",
+            expected=(204, 404),
+        )
+
 
 def repository_path(repository: str) -> str:
     return quote(repository, safe="/")

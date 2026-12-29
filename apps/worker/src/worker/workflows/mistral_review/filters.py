@@ -103,6 +103,7 @@ def evaluate_github_payload(
     mode: ReviewMode = config.review_mode
     trigger_author = _login(sender)
     trigger_comment = ""
+    trigger_comment_id: int | None = None
 
     if event_name == "issue_comment":
         if action != "created":
@@ -122,6 +123,7 @@ def evaluate_github_payload(
         mode = detect_review_mode(comment_body, bot_login, config.review_mode)
         trigger_author = _login(comment_user) or trigger_author
         trigger_comment = comment_body[:20_000]
+        trigger_comment_id = _int(comment.get("id"))
     elif event_name == "pull_request":
         if action not in _SUPPORTED_PULL_REQUEST_ACTIONS:
             return _ignored(f"pull_request action {action} is not supported")
@@ -153,6 +155,7 @@ def evaluate_github_payload(
         mode=mode,
         trigger_author=trigger_author[:200],
         trigger_comment=trigger_comment,
+        trigger_comment_id=trigger_comment_id,
     )
     return ReviewDecision(
         status="ready",
