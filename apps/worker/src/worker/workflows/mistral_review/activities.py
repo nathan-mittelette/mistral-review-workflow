@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import hmac
 import re
 from datetime import timedelta
 from pathlib import Path
@@ -96,28 +94,6 @@ def _private_key(env: Any) -> str:
     if "-----BEGIN" not in key or "-----END" not in key:
         raise ConfigurationError("GitHub App private key must be a PEM value")
     return key
-
-
-def _verify_webhook_signature(event: github.Event, secret: str | None) -> None:
-    if not secret:
-        raise ConfigurationError("GITHUB_WEBHOOK_SECRET is required")
-    signature = event.header("x-hub-signature-256")
-    raw_body = event.raw_body
-    if not signature or raw_body is None:
-        raise workflows.WorkflowError(
-            "github_webhook_signature_missing",
-            non_retryable=True,
-        )
-    expected = "sha256=" + hmac.new(
-        secret.encode("utf-8"),
-        raw_body.encode("utf-8"),
-        hashlib.sha256,
-    ).hexdigest()
-    if not hmac.compare_digest(signature, expected):
-        raise workflows.WorkflowError(
-            "github_webhook_signature_invalid",
-            non_retryable=True,
-        )
 
 
 def _app_root() -> Path:
@@ -239,7 +215,6 @@ async def _list_changed_files(
 async def filter_github_event(event: github.Event) -> ReviewDecision:
     env = _load_env()
     try:
-        _verify_webhook_signature(event, env.github_webhook_secret)
         config = _config_from_env(env)
         payload = event.model_dump(mode="json")
         decision = evaluate_github_payload(

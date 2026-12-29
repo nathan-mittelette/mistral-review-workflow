@@ -28,10 +28,6 @@ class Env(BaseEnv):
         default=None,
         repr=False,
     )
-    github_webhook_secret: Annotated[str | None, WorkspaceSecret()] = Field(
-        default=None,
-        repr=False,
-    )
     github_app_private_key_path: str | None = None
     github_app_bot_login: str = "mistral-review[bot]"
     github_api_base: str = "https://api.github.com"

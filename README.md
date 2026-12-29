@@ -7,7 +7,7 @@ A community Mistral Workflows app that reviews GitHub pull requests from webhook
 ```text
 GitHub App webhook
   -> Mistral webhook and trigger
-  -> Python signature verification and event filters
+  -> Python event filters
   -> GitHub App context collection
   -> Mistral structured analysis
   -> Python validation and idempotent GitHub publication
@@ -55,7 +55,7 @@ Subscribe the app webhook to:
 - `issue_comment`
 - `pull_request`
 
-Use JSON as the payload format. The app webhook secret must exactly match `GITHUB_WEBHOOK_SECRET` and the secret configured on the Mistral webhook.
+Use JSON as the payload format. The app webhook secret must exactly match the secret configured on the Mistral webhook. This secret is used by Mistral Webhooks, not by the worker.
 
 Set `GITHUB_APP_BOT_LOGIN` to the app's bot login, usually `<app-slug>[bot]`. The default is `mistral-review[bot]`.
 
@@ -72,9 +72,8 @@ Lists are comma-separated and case-insensitive. `*` matches every value. Empty `
 | `GITHUB_APP_ID` | none | Numeric GitHub App ID used to sign installation token requests. |
 | `GITHUB_APP_PRIVATE_KEY` | none | PEM private key for the GitHub App. Required on a managed worker. |
 | `GITHUB_APP_PRIVATE_KEY_PATH` | none | Local-only alternative that reads the PEM from a file. |
-| `GITHUB_WEBHOOK_SECRET` | none | Shared GitHub/Mistral webhook secret. The activity verifies the HMAC itself before trusting the payload. |
 
-Exactly one of `GITHUB_APP_PRIVATE_KEY` and `GITHUB_APP_PRIVATE_KEY_PATH` must provide the PEM. Never commit either credential or the webhook secret.
+Exactly one of `GITHUB_APP_PRIVATE_KEY` and `GITHUB_APP_PRIVATE_KEY_PATH` must provide the PEM. Never commit either credential. The webhook secret is configured only in GitHub and Mistral Webhooks.
 
 ### Review settings
 
@@ -132,10 +131,9 @@ The deployment builds the pushed commit, not uncommitted local changes. If Mistr
 In Studio, open **Secrets Manager** and create secrets for at least:
 
 - the GitHub App ID;
-- the GitHub App PEM private key;
-- the shared webhook secret.
+- the GitHub App PEM private key.
 
-Then open the `mistral-review-worker` deployment settings and bind them to environment variables with the same names as the variables in the configuration table. Optional overrides, including `GITHUB_APP_BOT_LOGIN`, can be bound the same way. Unset optional variables use their code defaults.
+The webhook signing secret is configured in **Webhooks**, not bound to the worker. Then open the `mistral-review-worker` deployment settings and bind the GitHub App credentials to environment variables with the same names as the variables in the configuration table. Optional overrides, including `GITHUB_APP_BOT_LOGIN`, can be bound the same way. Unset optional variables use their code defaults.
 
 The equivalent API call is:
 
@@ -153,10 +151,6 @@ curl -X PATCH https://api.mistral.ai/v1/workflows/deployments/mistral-review-wor
         {
           "env_var_name": "GITHUB_APP_PRIVATE_KEY",
           "reference": "secret:workspace:<private-key-secret-name>"
-        },
-        {
-          "env_var_name": "GITHUB_WEBHOOK_SECRET",
-          "reference": "secret:workspace:<webhook-secret-name>"
         }
       ]
     }
@@ -204,11 +198,11 @@ curl -X POST https://api.mistral.ai/v1/triggers \
   }'
 ```
 
-Filtering deliberately stays in the Python activity so every delivery follows the same signature, allowlist, anti-loop, and configuration rules.
+Filtering deliberately stays in the Python activity so every authenticated delivery follows the same allowlist, anti-loop, and configuration rules.
 
 ### 5. Point the GitHub App at Mistral
 
-In the GitHub App settings, set the webhook URL to the URL returned by Mistral. Keep JSON as the content type and use exactly the same secret as the Mistral webhook and `GITHUB_WEBHOOK_SECRET` binding.
+In the GitHub App settings, set the webhook URL to the URL returned by Mistral. Keep JSON as the content type and use exactly the same secret as the Mistral webhook. Do not add this secret to the worker bindings.
 
 If this app previously sent its only webhook to another worker, that worker stops receiving these events when the URL changes.
 
@@ -232,7 +226,7 @@ Check **Triggers** in Studio for delivery status, then inspect the workflow exec
 
 ## Security and operational limits
 
-- Mistral verifies the webhook, then the filter activity independently verifies `X-Hub-Signature-256` against the raw body with a constant-time comparison.
+- Mistral verifies the GitHub webhook signature before the trigger starts the workflow. The filter activity handles event, allowlist, and anti-loop checks only.
 - GitHub App JWTs and installation tokens are created only inside activities. Installation tokens never appear in workflow inputs or outputs.
 - GitHub HTTPS redirects are disabled. Transient responses honor `Retry-After`, and GitHub activities use a shared rate limit.
 - Model output is parsed into bounded Pydantic models and validated again before publication. Rendered comments remove hidden HTML, control characters, and unwanted mentions.
@@ -244,7 +238,7 @@ Check **Triggers** in Studio for delivery status, then inspect the workflow exec
 | Symptom | Checks |
 | --- | --- |
 | Execution returns `ignored` | Read its `reason`: event, action, keyword, repository, author, installation, or anti-loop filter. |
-| `github_webhook_signature_invalid` | Use the same secret in GitHub, the Mistral webhook, and the deployment binding. |
+| Webhook delivery is rejected | Check that the GitHub App and the Mistral webhook use the same signing secret. |
 | GitHub returns 403 or 404 | Verify the app installation, repository access, permissions, and `GITHUB_APP_ID`. |
 | Inline comment returns 422 | The line is no longer commentable on the head commit. The publication result records the rejection and the summary remains available. |
 | Deployment cannot see the repository | Grant the Mistral deployment GitHub App access; this is separate from the review GitHub App. |
