@@ -319,7 +319,7 @@ async def test_analyze_uses_structured_output_and_validates_locations(
     assert any("missing.py" in item for item in result.coverage_limits)
     request = fake_chat.requests[0]
     assert request["model"] == "test-model"
-    assert request["temperature"] == 0.0
+    assert request["temperature"] == 1.0
     assert request["reasoning_effort"] == "max"
     assert request["response_format"]["type"] == "json_schema"
     assert request["response_format"]["json_schema"]["name"] == "ReviewAnalysis"

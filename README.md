@@ -100,6 +100,8 @@ Exactly one of `GITHUB_APP_PRIVATE_KEY` and `GITHUB_APP_PRIVATE_KEY_PATH` must p
 | `GITHUB_APP_BOT_LOGIN` | `mistral-review[bot]` | Bot login used for anti-loop checks and comment ownership. |
 | `GITHUB_API_BASE` | `https://api.github.com` | GitHub API base URL. HTTPS is required. |
 
+With Mistral 5 Flash reasoning, the API controls sampling from `reasoning_effort`. The worker sends `temperature=1.0` as required and leaves the other sampling parameters at their model defaults.
+
 Prompt paths must stay inside the app root. Templates support only the `{{REVIEW_MODE}}` and `{{BOT_NAME}}` placeholders. Prompt instructions are static system content; pull request data and repository content are always placed in a separate, untrusted user message.
 
 ## Install and verify locally

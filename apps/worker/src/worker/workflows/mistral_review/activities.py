@@ -436,7 +436,7 @@ async def analyze_review(input: AnalyzeReviewInput) -> ReviewAnalysis:
             SystemMessage(content=system_prompt),
             UserMessage(content=context.context_text),
         ],
-        temperature=0.0,
+        temperature=1.0,
         reasoning_effort=plan.config.mistral_reasoning_effort,
     )
     client = get_mistral_client()
