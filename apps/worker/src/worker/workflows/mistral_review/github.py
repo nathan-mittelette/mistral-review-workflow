@@ -102,7 +102,7 @@ class GitHubSession:
                 {
                     "iat": int((now - timedelta(seconds=60)).timestamp()),
                     "exp": int((now + timedelta(minutes=9)).timestamp()),
-                    "iss": config.github_app_id,
+                    "iss": str(config.github_app_id),
                 },
                 private_key,
                 algorithm="RS256",

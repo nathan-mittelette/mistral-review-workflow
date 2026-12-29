@@ -1,12 +1,16 @@
 import base64
 from types import SimpleNamespace
 
+import httpx
+import jwt
 import pytest
 
 from worker.workflows.mistral_review.github import (
+    GitHubSession,
     _require_status,
     decode_github_content,
 )
+from worker.workflows.mistral_review.models import ReviewConfig
 
 
 def response(status, headers=None):
@@ -54,3 +58,47 @@ def test_decode_github_content_bounds_and_truncation():
     assert decode_github_content(content_payload(b"abc\x00def"), 100) is None
     assert decode_github_content(content_payload(b"x" * 100), 5) is None
     assert decode_github_content({"type": "file", "encoding": "base64", "content": "!!!"}, 100) is None
+
+
+async def test_connect_uses_string_app_id_and_exchanges_installation_token(monkeypatch):
+    captured = {}
+
+    def fake_encode(payload, key, algorithm):
+        captured.update(payload=payload, key=key, algorithm=algorithm)
+        return "app-jwt"
+
+    class FakeResponse:
+        status_code = 201
+        headers = {}
+
+        def json(self):
+            return {"token": "installation-token"}
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            captured["client_kwargs"] = kwargs
+
+        async def post(self, path, headers):
+            captured["path"] = path
+            captured["headers"] = headers
+            return FakeResponse()
+
+        async def aclose(self):
+            captured["closed"] = True
+
+    monkeypatch.setattr(jwt, "encode", fake_encode)
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+
+    session = await GitHubSession.connect(
+        ReviewConfig(github_app_id=123),
+        "test-pem",
+        456,
+    )
+
+    assert captured["payload"]["iss"] == "123"
+    assert isinstance(captured["payload"]["iss"], str)
+    assert captured["algorithm"] == "RS256"
+    assert captured["path"] == "/app/installations/456/access_tokens"
+    assert captured["headers"]["Authorization"] == "Bearer app-jwt"
+    await session.close()
+    assert captured["closed"] is True
