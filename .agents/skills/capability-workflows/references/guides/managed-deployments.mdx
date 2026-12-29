@@ -56,21 +56,21 @@ The first deploy also creates the app and saves a `deployment` block (organizati
 
 Mistral Cloud builds the image. An app whose Python dependencies all resolve from public PyPI builds as-is. An app with a dependency on an authenticated package index does not, because the build cannot read the credential it needs to install from it.
 
-A dependency bound to an authenticated index needs its credential at build time. Bind it as a secret under the deployment's `backend_spec.secrets`: each binding's `env_var_name` reaches the build as a Docker build arg, and the `Dockerfile` opts in by declaring a matching `ARG`. The shipped `Dockerfile.worker` reads its index credential from a BuildKit secret mount, which Mistral Cloud does not provide, so add the two matching `ARG` declarations to the build stage and bind the secret under those names. The `env_var_name` to use is the one the app's `tools/uv.sh` exports for the index's `[[tool.uv.index]]` entry, and the value is that index's credential.
+A dependency bound to an authenticated index needs its credential at build time. Bind it under the deployment's `spec.secrets`. Each binding is available during build and run: declare a matching `ARG` to expose it as a Docker build arg, and the worker can read it as an env var at runtime. The shipped `Dockerfile.worker` reads its index credential from a BuildKit secret mount, which Mistral Cloud does not provide, so add the two matching `ARG` declarations to the build stage and bind the secret under those names. The `env_var_name` to use is the one the app's `tools/uv.sh` exports for the index's `[[tool.uv.index]]` entry, and the value is that index's credential.
 
-`mistral apps deploy` does not set bindings. The `mistralai` SDK cannot send them either (its backend spec has only `build_directory` and `dockerfile_path` through 2.10.1), so set them with a `PATCH` to `/v1/workflows/deployments/{name}`. Each binding names a workspace secret, which the platform resolves at build time, so create the secrets first. Stored as workspace secrets, they bind like this:
+`mistral apps deploy` does not set bindings. Set them with a `PATCH` to `/v1/workflows/deployments/{name}`. The current API accepts `secrets` directly on `spec`; the nested `backend_spec.secrets` form is deprecated. Each binding names a workspace secret, so create the secrets first. Stored as workspace secrets, they bind like this:
 
 ```bash
 curl -X PATCH "https://api.mistral.ai/v1/workflows/deployments/my-app-worker" \
   -H "Authorization: Bearer $MISTRAL_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"spec": {"backend_spec": {"type": "koyeb", "secrets": [
+  -d '{"spec": {"secrets": [
         {"env_var_name": "UV_INDEX_<NAME>_USERNAME", "reference": "secret:workspace:<INDEX_USER>"},
         {"env_var_name": "UV_INDEX_<NAME>_PASSWORD", "reference": "secret:workspace:<INDEX_TOKEN>"}
-      ]}}}'
+      ]}}'
 ```
 
-Send the complete list, because it replaces the current bindings. `mistral apps deploy` leaves existing bindings in place when it updates the deployment. Build args persist in the image's layers and history, so bind a credential you can rotate.
+Send the complete list, because it replaces the current bindings. Omit `secrets` to leave them unchanged, or send an empty list to unbind all. `mistral apps deploy` leaves existing bindings in place when it updates the deployment. Build args persist in the image's layers and history, so bind a credential you can rotate.
 
 The repo must be readable by the platform's GitHub App connector. A push target the connector cannot see fails with `github_repository_not_found`, which is an access grant question rather than a defect in the app.
 

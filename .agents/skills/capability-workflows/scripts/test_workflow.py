@@ -28,6 +28,7 @@ import sys
 import traceback
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
+from uuid import uuid4
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -98,7 +99,20 @@ async def _create_capability_client() -> tuple[Any, str | None, str | None]:
 
 
 def _import_module(file_path: Path) -> Any:
-    """Import a Python module from a filesystem path."""
+    """Import a Python module with its package context when one exists."""
+    file_path = file_path.resolve()
+    package_parts: list[str] = []
+    source_root = file_path.parent
+    while (source_root / "__init__.py").is_file():
+        package_parts.insert(0, source_root.name)
+        source_root = source_root.parent
+
+    if str(source_root) not in sys.path:
+        sys.path.insert(0, str(source_root))
+    if package_parts:
+        module_name = ".".join([*package_parts, file_path.stem])
+        return importlib.import_module(module_name)
+
     spec = importlib.util.spec_from_file_location(file_path.stem, file_path)
     if spec is None or spec.loader is None:
         raise ImportError(f"Cannot create module spec for {file_path}")
@@ -273,22 +287,41 @@ async def _wait_for_pending_input(
         await asyncio.sleep(interval)
 
 
+_REGISTRATION_PROPAGATION_CODES = {"WF_1100", "WF_1113"}
+
+
+def _is_registration_propagation_error(error: Exception) -> bool:
+    if getattr(error, "status_code", None) != 404:
+        return False
+    try:
+        payload = json.loads(getattr(error, "body", "") or "")
+    except (TypeError, json.JSONDecodeError):
+        return False
+    return isinstance(payload, dict) and payload.get("code") in _REGISTRATION_PROPAGATION_CODES
+
+
 async def _execute_with_retry(
     client: Any,
     wf_name: str,
     input_dict: dict[str, Any] | None,
     deployment_name: str | None = None,
     retries: int = 10,
+    *,
+    execution_id: str,
 ) -> Any:
-    """Start the workflow, retrying on registration-propagation errors."""
-    kwargs: dict[str, Any] = {"workflow_identifier": wf_name, "input": input_dict}
+    """Start with a stable ID, retrying only registration-propagation 404s."""
+    kwargs: dict[str, Any] = {
+        "workflow_identifier": wf_name,
+        "input": input_dict,
+        "execution_id": execution_id,
+    }
     if deployment_name:
         kwargs["deployment_name"] = deployment_name
     for attempt in range(retries):
         try:
             return await client.workflows.execute_workflow_async(**kwargs)
-        except Exception:
-            if attempt == retries - 1:
+        except Exception as error:
+            if attempt == retries - 1 or not _is_registration_propagation_error(error):
                 raise
             await asyncio.sleep(1)
     raise RuntimeError("workflow did not start after retries")
@@ -393,9 +426,15 @@ async def run_workflow(
     await asyncio.sleep(_WORKER_READY_DELAY)
     print(" ready.\n")
 
-    execution_id: str | None = None
+    execution_id = f"test-{uuid4().hex}"
     try:
-        execution = await _execute_with_retry(client, wf_name, _build_input(input_data), deployment_name)
+        execution = await _execute_with_retry(
+            client,
+            wf_name,
+            _build_input(input_data),
+            deployment_name,
+            execution_id=execution_id,
+        )
         execution_id = cast("str", execution.execution_id)
         print(f"Execution:     {execution_id}")
         print(f"Status:        {execution.status}\n")
@@ -479,11 +518,6 @@ def main() -> None:
         if not isinstance(interactions, list):
             print("Error: --interactions must be a JSON array.", file=sys.stderr)
             raise SystemExit(2)
-
-    # Add workflow's directory to sys.path for relative imports.
-    parent = str(args.workflow_file.resolve().parent)
-    if parent not in sys.path:
-        sys.path.insert(0, parent)
 
     try:
         result = asyncio.run(
