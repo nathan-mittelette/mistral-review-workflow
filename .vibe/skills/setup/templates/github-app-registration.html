@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Créer la GitHub App Mistral Review</title>
+  </head>
+  <body>
+    <main>
+      <h1>Créer la GitHub App</h1>
+      <p>
+        Vérifiez le manifeste puis cliquez sur le bouton. GitHub demandera une
+        confirmation dans votre navigateur ; aucun credential ne figure dans ce
+        formulaire.
+      </p>
+      <form action="{{GITHUB_APP_CREATION_URL}}?state={{GITHUB_MANIFEST_STATE_URLENCODED}}" method="post">
+        <label for="manifest">Manifeste JSON</label>
+        <br>
+        <textarea id="manifest" name="manifest" rows="24" cols="100">{{GITHUB_APP_MANIFEST_HTML_ESCAPED}}</textarea>
+        <br>
+        <button type="submit">Créer la GitHub App</button>
+      </form>
+    </main>
+  </body>
+</html>

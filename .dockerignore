@@ -30,6 +30,8 @@ ingest/
 **/.env
 **/.env.*
 !**/.env.example
+**/.setup
+**/.setup/**
 
 # Re-exclude node_modules, and KEEP THIS LAST: .dockerignore is last-match-wins. Re-including
 # an example environment file can also re-include its parent directories, so dependency trees must

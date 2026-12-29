@@ -1,0 +1,11 @@
+{
+  "title": "{{MISTRAL_TRIGGER_TITLE}}",
+  "event_source_id": "{{MISTRAL_WEBHOOK_ID}}",
+  "handler": "workflows",
+  "action": {
+    "primitive_id": "{{MISTRAL_WORKFLOW_NAME}}",
+    "type": "start_workflow"
+  },
+  "owner_type": "workspace",
+  "filters": null
+}
