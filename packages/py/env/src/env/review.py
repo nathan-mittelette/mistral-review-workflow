@@ -21,11 +21,11 @@ class Env(BaseEnv):
     post_summary: bool = True
     review_prompt_path: str = "prompts/review.md"
     security_prompt_path: str = "prompts/security.md"
-    max_changed_files: int = 100
-    max_context_files: int = 20
-    max_file_chars: int = 20_000
-    max_diff_chars: int = 120_000
-    max_findings: int = 20
+    max_changed_files: int = 300
+    max_context_files: int = 100
+    max_file_chars: int = 200_000
+    max_diff_chars: int = 1_000_000
+    max_findings: int = 100
     github_app_id: Annotated[int | None, WorkspaceSecret()] = None
     github_app_private_key: Annotated[str | None, WorkspaceSecret()] = Field(
         default=None,

@@ -19,6 +19,7 @@ from worker.workflows.mistral_review.review import (
     render_finding,
     render_prompt,
     render_status_comment,
+    render_summary,
     sanitize_text,
     status_marker,
     summary_marker,
@@ -278,3 +279,70 @@ def test_status_comment_failed_sanitizes_error_and_marks_pull_request():
     assert "**Error**: bad &lt;value&gt; @\u200balice" in body
     assert "Pull request by @alice" in body
     assert status_state(body)["code_review"]["status"] == "failed"
+
+
+def test_summary_leads_with_verdict_findings_and_commit():
+    body = render_summary(status_plan(), STATUS_SHA, analysis([finding()]), [])
+
+    assert body.startswith(summary_marker("general"))
+    assert (
+        "**Verdict: CHANGES REQUESTED** | **Findings: 1** | "
+        "**Commit:** `a36b3f6c13`"
+    ) in body
+    assert body.index("**Verdict:") < body.index("<details>")
+    assert "<summary>Analysis and coverage details</summary>" in body
+    assert "- [P1] `src/app.py:12` Handle empty input" in body
+    assert body.rstrip().endswith("</details>")
+
+
+def test_summary_ok_flags_coverage_and_sanitizes_details():
+    result = ReviewAnalysis(
+        verdict="patch_correct",
+        summary="The patch looks good.",
+        coverage_limits=["Changed-file limit <reached>\ncontinued @alice"],
+    )
+
+    body = render_summary(status_plan(), STATUS_SHA, result, ["Validation <note>"])
+
+    assert "**Verdict: OK** | **Findings: 0**" in body
+    assert (
+        "> **Coverage limited:** Changed-file limit &lt;reached&gt; "
+        "continued @\u200balice"
+    ) in body
+    assert body.index("> **Coverage limited:**") < body.index("<details>")
+    assert "No major issues found" not in body
+    assert "<reached>" not in body
+    details = body.split("<details>", 1)[1]
+    assert "The patch looks good." in details
+    assert "No findings reported." in details
+    assert "- Validation &lt;note&gt;" in details
+
+
+def test_summary_publication_note_is_not_a_coverage_limit():
+    result = ReviewAnalysis(
+        verdict="patch_correct",
+        summary="The patch looks good.",
+    )
+
+    body = render_summary(
+        status_plan(),
+        STATUS_SHA,
+        result,
+        ["GitHub rejected an inline finding."],
+    )
+
+    assert "Coverage limited" not in body
+    assert "- GitHub rejected an inline finding." in body
+
+
+def test_summary_inconclusive_is_not_presented_as_ok():
+    result = ReviewAnalysis(
+        verdict="inconclusive",
+        summary="Context was insufficient.",
+    )
+
+    body = render_summary(status_plan(), STATUS_SHA, result, [])
+
+    assert "**Verdict: INCONCLUSIVE** | **Findings: 0**" in body
+    assert "**Verdict: OK**" not in body
+    assert "No major issues found" not in body

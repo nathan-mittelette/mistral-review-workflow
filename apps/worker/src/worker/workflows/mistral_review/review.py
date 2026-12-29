@@ -288,30 +288,55 @@ def render_summary(
 ) -> str:
     target = plan.target
     label = "Security Review" if target.mode == "security" else "Code Review"
-    marker = summary_marker(target.mode)
+    verdict = {
+        "patch_correct": "OK",
+        "patch_incorrect": "CHANGES REQUESTED",
+        "inconclusive": "INCONCLUSIVE",
+    }[analysis.verdict]
+    short_sha = _inline_code(head_sha[:10], 10)
     lines = [
-        marker,
+        summary_marker(target.mode),
         "",
         f"### Mistral {label}",
         "",
-        f"**Reviewed commit:** `{_inline_code(head_sha[:10], 10)}`",
-        "",
-        sanitize_text(analysis.summary, 6_000).strip(),
-        "",
+        f"**Verdict: {verdict}** | **Findings: {len(analysis.findings)}** "
+        f"| **Commit:** `{short_sha}`",
     ]
 
+    coverage_limits = list(analysis.coverage_limits)
+    limits = coverage_limits + list(notes)
+    if coverage_limits:
+        first_limit = " ".join(
+            sanitize_text(coverage_limits[0], 1_000).split()
+        )
+        lines.extend(
+            [
+                "",
+                f"> **Coverage limited:** {first_limit or 'Review context was truncated.'}",
+            ]
+        )
+
+    lines.extend(
+        [
+            "",
+            "<details>",
+            "<summary>Analysis and coverage details</summary>",
+            "",
+            sanitize_text(analysis.summary, 6_000).strip(),
+        ]
+    )
+
     if analysis.findings:
-        lines.append("Findings:")
+        lines.extend(["", "#### Findings", ""])
         for finding in analysis.findings:
             title = " ".join(sanitize_text(finding.title, 300).split())
             path = _inline_code(finding.path, 4_096)
             lines.append(f"- [{finding.priority}] `{path}:{finding.line}` {title}")
     else:
-        lines.append("No major issues found in the provided diff context.")
+        lines.extend(["", "No findings reported."])
 
-    limits = list(analysis.coverage_limits) + list(notes)
     if limits:
-        lines.extend(["", "Coverage and validation notes:"])
+        lines.extend(["", "#### Coverage and validation notes", ""])
         lines.extend(f"- {sanitize_text(item, 1_000).strip()}" for item in limits[:50])
 
     delivery = _inline_code(target.delivery_id, 128)
@@ -323,6 +348,8 @@ def render_summary(
             "It does not replace running the project tests.",
             "",
             f"Delivery: `{delivery}`. Repository: `{repository}`.",
+            "",
+            "</details>",
         ]
     )
     return "\n".join(lines)

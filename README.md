@@ -26,6 +26,7 @@ The default comment invocation is `@mistral-review`. Use `@mistral-review securi
 - Security reviews require source-to-sink or risky-configuration evidence, a missing control, an impact, and the smallest defensive fix. They include severity and CWE when applicable.
 - Inline findings are attached to a RIGHT-side diff line that was actually supplied to the model. Invalid paths, lines, duplicate findings, and findings beyond the configured limit are rejected.
 - The summary is created or updated once per pull request and review mode. Inline markers are specific to the GitHub delivery, so redelivering the same delivery does not duplicate them.
+- The summary leads with the verdict, finding count, and commit. Analysis, findings, coverage notes, and delivery metadata are collapsed under "Analysis and coverage details"; coverage limits are called out above that section.
 - A status comment specific to each delivery moves through Starting, Running, Completed, or Failed. Issue-comment triggers receive an `eyes` reaction while work is in progress, replaced by `+1` after technical completion or `-1` after failure. This reaction describes workflow execution, not the review verdict. Status updates are best-effort and logged without blocking the review.
 - Only comments authored by the configured GitHub App are reused. Markers placed by other users are ignored.
 - Large, binary, unreadable, or omitted content is reported in the review coverage notes instead of being silently treated as reviewed.
@@ -92,15 +93,17 @@ Exactly one of `GITHUB_APP_PRIVATE_KEY` and `GITHUB_APP_PRIVATE_KEY_PATH` must p
 | `POST_SUMMARY` | `true` | Create or update the pull request summary. |
 | `REVIEW_PROMPT_PATH` | `prompts/review.md` | General prompt template, relative to the app root. |
 | `SECURITY_PROMPT_PATH` | `prompts/security.md` | Security prompt template, relative to the app root. |
-| `MAX_CHANGED_FILES` | `100` | Maximum changed files collected, from 1 to 300. |
-| `MAX_CONTEXT_FILES` | `20` | Maximum files whose current content is fetched, from 0 to 100. |
-| `MAX_FILE_CHARS` | `20000` | Per-file content budget, from 1,000 to 200,000 characters. |
-| `MAX_DIFF_CHARS` | `120000` | Total model context budget, from 4,000 to 1,000,000 characters. |
-| `MAX_FINDINGS` | `20` | Maximum published findings, from 1 to 100. |
+| `MAX_CHANGED_FILES` | `300` | Maximum changed files collected, from 1 to 300. |
+| `MAX_CONTEXT_FILES` | `100` | Maximum files whose current content is fetched, from 0 to 100. |
+| `MAX_FILE_CHARS` | `200000` | Per-file content budget, from 1,000 to 200,000 characters. |
+| `MAX_DIFF_CHARS` | `1000000` | Total model context budget, from 4,000 to 1,000,000 characters. |
+| `MAX_FINDINGS` | `100` | Maximum published findings, from 1 to 100. |
 | `GITHUB_APP_BOT_LOGIN` | `mistral-review[bot]` | Bot login used for anti-loop checks and comment ownership. |
 | `GITHUB_API_BASE` | `https://api.github.com` | GitHub API base URL. HTTPS is required. |
 
 With Mistral 5 Flash reasoning, the API controls sampling from `reasoning_effort`. The worker sends `temperature=1.0` as required and leaves the other sampling parameters at their model defaults.
+
+The default context budgets use the maximum supported values. They can substantially increase latency, token usage, and cost, especially with `max` reasoning. Collection order still determines which files fit, and any truncation is reported as a coverage limit. The analysis activity retains its three-minute start-to-close timeout.
 
 Prompt paths must stay inside the app root. Templates support only the `{{REVIEW_MODE}}` and `{{BOT_NAME}}` placeholders. Prompt instructions are static system content; pull request data and repository content are always placed in a separate, untrusted user message.
 
