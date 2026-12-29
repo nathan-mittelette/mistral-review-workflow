@@ -103,7 +103,7 @@ Exactly one of `GITHUB_APP_PRIVATE_KEY` and `GITHUB_APP_PRIVATE_KEY_PATH` must p
 
 With Mistral 5 Flash reasoning, the API controls sampling from `reasoning_effort`. The worker sends `temperature=1.0` as required and leaves the other sampling parameters at their model defaults.
 
-The default context budgets use the maximum supported values. They can substantially increase latency, token usage, and cost, especially with `max` reasoning. Collection order still determines which files fit, and any truncation is reported as a coverage limit. The analysis activity retains its three-minute start-to-close timeout.
+The default context budgets use the maximum supported values. They can substantially increase latency, token usage, and cost, especially with `max` reasoning. Collection order still determines which files fit, and any truncation is reported as a coverage limit. The analysis activity and its Mistral HTTP request both allow up to 15 minutes per attempt; the workflow execution timeout remains one hour.
 
 Prompt paths must stay inside the app root. Templates support only the `{{REVIEW_MODE}}` and `{{BOT_NAME}}` placeholders. Prompt instructions are static system content; pull request data and repository content are always placed in a separate, untrusted user message.
 

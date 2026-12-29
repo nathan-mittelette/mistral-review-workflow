@@ -277,6 +277,12 @@ async def test_fetch_context_marks_files_outside_budget_as_not_included(fake_ses
     assert any("Total context budget" in item for item in context.coverage_limits)
 
 
+def test_analyze_activity_allows_fifteen_minutes_per_attempt():
+    params = activities.analyze_review.__wf_activity_params__
+
+    assert params["start_to_close_timeout_seconds"] == 900.0
+
+
 @pytest.mark.parametrize("chunked", [False, True], ids=["text", "thinking-chunks"])
 async def test_analyze_uses_structured_output_and_validates_locations(
     monkeypatch, chunked
@@ -321,6 +327,7 @@ async def test_analyze_uses_structured_output_and_validates_locations(
     assert request["model"] == "test-model"
     assert request["temperature"] == 1.0
     assert request["reasoning_effort"] == "max"
+    assert request["timeout_ms"] == 900_000
     assert request["response_format"]["type"] == "json_schema"
     assert request["response_format"]["json_schema"]["name"] == "ReviewAnalysis"
     assert request["response_format"]["json_schema"]["strict"] is True

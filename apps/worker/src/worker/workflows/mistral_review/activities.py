@@ -401,9 +401,12 @@ async def fetch_review_context(plan: ReviewPlan) -> ReviewContext:
         await session.close()
 
 
+_ANALYZE_TIMEOUT_SECONDS = 15 * 60
+
+
 @workflows.activity(
     name="mistral_review-analyze",
-    start_to_close_timeout=timedelta(minutes=3),
+    start_to_close_timeout=timedelta(seconds=_ANALYZE_TIMEOUT_SECONDS),
     retry_policy_max_attempts=3,
     retry_policy_backoff_coefficient=2.0,
 )
@@ -442,6 +445,7 @@ async def analyze_review(input: AnalyzeReviewInput) -> ReviewAnalysis:
     client = get_mistral_client()
     response = await client.chat.parse_async(
         response_format=ReviewAnalysis,
+        timeout_ms=_ANALYZE_TIMEOUT_SECONDS * 1000,
         **request.model_dump(
             by_alias=True,
             exclude={"stream", "response_format"},
