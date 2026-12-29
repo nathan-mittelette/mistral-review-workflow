@@ -402,7 +402,7 @@ async def analyze_review(input: AnalyzeReviewInput) -> ReviewAnalysis:
         ChatCompletionRequest,
         SystemMessage,
         UserMessage,
-        chat_parse_to_model,
+        get_mistral_client,
     )
 
     plan = input.plan
@@ -428,7 +428,19 @@ async def analyze_review(input: AnalyzeReviewInput) -> ReviewAnalysis:
         ],
         temperature=0.0,
     )
-    analysis = await chat_parse_to_model(ReviewAnalysis, request)
+    client = get_mistral_client()
+    response = await client.chat.parse_async(
+        response_format=ReviewAnalysis,
+        **request.model_dump(
+            by_alias=True,
+            exclude={"stream", "response_format"},
+        ),
+    )
+    choices = response.choices
+    message = choices[0].message if choices else None
+    analysis = message.parsed if message is not None else None
+    if analysis is None:
+        raise ValueError("No parsed response from Mistral")
     return validate_analysis(analysis, context.files, plan.config.max_findings)
 
 

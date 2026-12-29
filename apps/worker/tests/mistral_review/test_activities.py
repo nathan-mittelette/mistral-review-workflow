@@ -1,6 +1,14 @@
 import base64
 from types import SimpleNamespace
 
+from mistralai.client.chat import Chat
+from mistralai.client.models import (
+    AssistantMessage,
+    ChatCompletionChoice,
+    ChatCompletionResponse,
+    TextChunk,
+    UsageInfo,
+)
 import mistralai.workflows as workflows
 import mistralai.workflows.plugins.mistralai as mistral_plugin
 import pytest
@@ -63,6 +71,35 @@ def finding(**overrides):
     }
     values.update(overrides)
     return ReviewFinding(**values)
+
+
+def chat_response(content):
+    return ChatCompletionResponse(
+        id="chat-1",
+        object="chat.completion",
+        created=0,
+        model="test-model",
+        usage=UsageInfo(),
+        choices=[
+            ChatCompletionChoice(
+                index=0,
+                finish_reason="stop",
+                message=AssistantMessage(content=content),
+            )
+        ],
+    )
+
+
+class FakeChat:
+    parse_async = Chat.parse_async
+
+    def __init__(self, response):
+        self.response = response
+        self.requests = []
+
+    async def complete_async(self, **kwargs):
+        self.requests.append(kwargs)
+        return self.response
 
 
 def content_payload(text):
@@ -196,19 +233,29 @@ async def test_fetch_context_marks_files_outside_budget_as_not_included(fake_ses
     assert any("Total context budget" in item for item in context.coverage_limits)
 
 
-async def test_analyze_uses_structured_output_and_validates_locations(monkeypatch):
-    async def fake_parse(model_class, request):
-        assert model_class is ReviewAnalysis
-        assert request.model == "test-model"
-        assert "Test PR" not in request.messages[0].content
-        assert "diff context" not in request.messages[0].content
-        return ReviewAnalysis(
-            verdict="patch_incorrect",
-            summary="One issue was found.",
-            findings=[finding(), finding(path="missing.py")],
-        )
-
-    monkeypatch.setattr(mistral_plugin, "chat_parse_to_model", fake_parse)
+@pytest.mark.parametrize("chunked", [False, True], ids=["text", "text-chunks"])
+async def test_analyze_uses_structured_output_and_validates_locations(
+    monkeypatch, chunked
+):
+    analysis = ReviewAnalysis(
+        verdict="patch_incorrect",
+        summary="One issue was found.",
+        findings=[finding(), finding(path="missing.py")],
+    )
+    payload = analysis.model_dump_json()
+    content = payload
+    if chunked:
+        midpoint = len(payload) // 2
+        content = [
+            TextChunk(text=payload[:midpoint]),
+            TextChunk(text=payload[midpoint:]),
+        ]
+    fake_chat = FakeChat(chat_response(content))
+    monkeypatch.setattr(
+        mistral_plugin,
+        "get_mistral_client",
+        lambda: SimpleNamespace(chat=fake_chat),
+    )
     context = ReviewContext(
         title="Test PR",
         author="alice",
@@ -225,6 +272,14 @@ async def test_analyze_uses_structured_output_and_validates_locations(monkeypatc
 
     assert len(result.findings) == 1
     assert any("missing.py" in item for item in result.coverage_limits)
+    request = fake_chat.requests[0]
+    assert request["model"] == "test-model"
+    assert request["temperature"] == 0.0
+    assert request["response_format"]["type"] == "json_schema"
+    assert request["response_format"]["json_schema"]["name"] == "ReviewAnalysis"
+    assert "Test PR" not in request["messages"][0]["content"]
+    assert "diff context" not in request["messages"][0]["content"]
+    assert request["messages"][1]["content"] == "diff context"
 
 
 async def test_publish_is_idempotent_and_rejects_invalid_locations(fake_session):
