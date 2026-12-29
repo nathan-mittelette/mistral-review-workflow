@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 4,
+  "kind": "app",
+  "name": "mistral-review",
+  "deployment": {
+    "organizationId": "1cab38d0-d8c4-4a72-85fa-3e5c0f14e304",
+    "workspaceId": "04a6d8e6-558a-492c-8099-d94e77c488fd",
+    "workflow": "mistral-review-worker"
+  },
+  "modules": [
+    {
+      "type": "app",
+      "name": "worker",
+      "path": "apps/worker",
+      "routes": [],
+      "port": null,
+      "serve": "worker",
+      "runtime": "python",
+      "build": {
+        "context": ".",
+        "dockerfile": "deploy/docker/Dockerfile.worker"
+      },
+      "platform": "workflows",
+      "dev": {
+        "startCommand": "bash ../../tools/uv.sh run --all-packages python -m worker.entrypoints.dev"
+      }
+    }
+  ]
+}
