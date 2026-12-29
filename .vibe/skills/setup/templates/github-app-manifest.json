@@ -1,0 +1,20 @@
+{
+  "name": "{{GITHUB_APP_NAME}}",
+  "url": "{{GITHUB_APP_URL}}",
+  "hook_attributes": {
+    "url": "{{GITHUB_WEBHOOK_URL}}",
+    "active": true
+  },
+  "redirect_url": "{{GITHUB_MANIFEST_REDIRECT_URL}}",
+  "public": false,
+  "default_permissions": {
+    "contents": "read",
+    "issues": "write",
+    "pull_requests": "write"
+  },
+  "default_events": [
+    "issue_comment",
+    "pull_request"
+  ],
+  "request_oauth_on_install": false
+}

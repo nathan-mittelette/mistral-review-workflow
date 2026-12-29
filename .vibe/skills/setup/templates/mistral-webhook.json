@@ -1,0 +1,6 @@
+{
+  "provider": "github",
+  "name": "{{MISTRAL_WEBHOOK_NAME}}",
+  "secret": "{{GITHUB_WEBHOOK_SECRET}}",
+  "owner_type": "workspace"
+}

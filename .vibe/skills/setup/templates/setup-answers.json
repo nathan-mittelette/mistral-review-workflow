@@ -1,0 +1,49 @@
+{
+  "mode": "new_github_app",
+  "github": {
+    "owner_type": "user",
+    "owner_login": "{{GITHUB_OWNER_LOGIN}}",
+    "repository": "{{GITHUB_REPOSITORY}}",
+    "app_name": "mistral-review",
+    "app_url": "{{GITHUB_APP_URL}}",
+    "public": false,
+    "events": [
+      "issue_comment",
+      "pull_request"
+    ],
+    "actions": [
+      "created",
+      "opened",
+      "reopened",
+      "synchronize"
+    ],
+    "bot_login": "{{GITHUB_APP_BOT_LOGIN}}",
+    "trigger_keyword": "{{TRIGGER_KEYWORD}}",
+    "allowed_repositories": "{{ALLOWED_REPOSITORIES}}",
+    "allowed_trigger_authors": "",
+    "temporary_webhook_url": "https://example.com/github/webhook"
+  },
+  "mistral": {
+    "organization": "{{MISTRAL_ORGANIZATION}}",
+    "workspace": "{{MISTRAL_WORKSPACE}}",
+    "app_name": "mistral-review",
+    "deployment_name": "mistral-review-worker",
+    "workflow_name": "mistral-review",
+    "webhook_name": "mistral-review",
+    "trigger_title": "Mistral Review",
+    "app_id_secret_name": "mistral-review-github-app-id",
+    "private_key_secret_name": "mistral-review-github-app-private-key"
+  },
+  "review": {
+    "model": "mistral-5-flash",
+    "reasoning_effort": "max",
+    "mode": "general",
+    "post_inline_comments": true,
+    "post_summary": true
+  },
+  "callback": {
+    "host": "127.0.0.1",
+    "port": 0,
+    "redirect_path": "/github/manifest/callback"
+  }
+}

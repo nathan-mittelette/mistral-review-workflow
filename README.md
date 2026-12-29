@@ -33,6 +33,10 @@ The default comment invocation is `@mistral-review`. Use `@mistral-review securi
 
 This is a static review of the supplied diff and file excerpts. It does not clone the repository, explore callers autonomously, run tests or builds, or query live infrastructure.
 
+## Guided setup
+
+From the repository root in Vibe, invoke the `setup` skill (`/setup` on surfaces that support skill slash commands). The skill checks `gh` and the Mistral CLI, asks for the review and deployment settings, and guides the GitHub App and Mistral wiring. Its versioned templates live in `.vibe/skills/setup/templates/`; generated answers and credentials stay in the gitignored and Docker-ignored `.setup/` directory. Authentication and GitHub browser confirmations remain user steps.
+
 ## Prerequisites
 
 ### Mistral
